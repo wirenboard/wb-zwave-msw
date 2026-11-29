@@ -1,3 +1,24 @@
+wb-zwave-msw (1.14) stable; urgency=medium
+
+  * Add IR learn configuration parameter 109: learns an IR command from
+    the remote control into ROM bank 0..79 (10 s to press the button)
+  * Add Switch Multilevel channel to play IR commands from ROM banks:
+    0..79 - bank number, 80..99 - bank 79, 255 - last non-zero value
+
+ -- PoltoS <serge@tridentiot.com>  Sun, 29 Nov 2026 18:10:00 +0000
+
+wb-zwave-msw (1.13) stable; urgency=medium
+
+  * Fix AGI reports
+  * Removed redundant definition
+  * Added delay for polling sensors
+  * Updated melodies by number and duration
+  * Speed up the loop function
+  * Add configuration parameters: 106 - Motion LED, 107 - Operation mode LED,
+    108 - Motion sensor sensitivity (default 300: ON at 300, OFF at 250)
+
+ -- amatilda <kpk@z-wave.me>  Sun, 29 Nov 2026 18:00:00 +0300
+
 wb-zwave-msw (1.12) stable; urgency=medium
 
   * Switch the license to The WB License (MIT-WB): Wiren Board

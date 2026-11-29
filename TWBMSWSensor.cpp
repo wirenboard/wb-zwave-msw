@@ -30,6 +30,9 @@
 
 #define WBMSW_COIL_BUZZER 0x0000
 
+#define WBMSW_COIL_IR_ROM_PLAY 5100  // + bank index
+#define WBMSW_COIL_IR_ROM_LEARN 5300 // + bank index
+
 #define WBMSW_COIL_LED_RED 10
 #define WBMSW_COIL_LED_GREEN 11
 #define WBMSW_HOLDING_LED_FLASH_TIMOUT 97
@@ -315,6 +318,20 @@ bool TWBMSWSensor::BuzzerStart(void)
 bool TWBMSWSensor::BuzzerStop(void)
 {
     return writeSingleCoils(Address, WBMSW_COIL_BUZZER, 0x0);
+}
+
+bool TWBMSWSensor::IrAvailable(TWBMSWSensor::Availability& availability)
+{
+    availability = TWBMSWSensor::Availability::AVAILABLE;
+    return true;
+}
+bool TWBMSWSensor::IrPlayRom(uint8_t bank)
+{
+    return writeSingleCoils(Address, WBMSW_COIL_IR_ROM_PLAY + bank, 0x1);
+}
+bool TWBMSWSensor::IrLearnRom(uint8_t bank, bool start)
+{
+    return writeSingleCoils(Address, WBMSW_COIL_IR_ROM_LEARN + bank, start ? 0x1 : 0x0);
 }
 
 bool TWBMSWSensor::SetLedFlashDuration(uint8_t ms)

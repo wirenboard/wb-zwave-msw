@@ -38,6 +38,7 @@ private:
 
     TZWAVESensor::Result ProcessCommonChannel(TZWAVEChannel& channel);
     TZWAVESensor::Result ProcessMotionChannel(TZWAVEChannel& channel);
+    TZWAVESensor::Result ProcessIrChannel();
     void MotionChannelReset(TZWAVEChannel* channel);
     uint32_t MotionLastTime;
     uint32_t IntrusionLastTime;

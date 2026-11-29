@@ -52,6 +52,10 @@ public:
     bool BuzzerStart(void);
     bool BuzzerStop(void);
 
+    bool IrAvailable(TWBMSWSensor::Availability& availability);
+    bool IrPlayRom(uint8_t bank);
+    bool IrLearnRom(uint8_t bank, bool start);
+
     bool SetLedFlashDuration(uint8_t ms);
     bool SetLedFlashTimout(uint8_t sec);
     bool SetLedRedOn(void);

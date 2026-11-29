@@ -11,9 +11,46 @@
 #define WB_MSW_CONFIG_PARAMETER_VOC_MULTIPLIER 1
 #define WB_MSW_CONFIG_PARAMETER_NOISE_LEVEL_MULTIPLIER 100
 #define WB_MSW_CONFIG_PARAMETER_MOTION_MULTIPLIER 1
-#define WB_MSW_CONFIG_PARAMETER_MOTION_ON 300
-#define WB_MSW_CONFIG_PARAMETER_MOTION_OFF 250
 #define WB_MSW_CONFIG_PARAMETER_CO2_AUTO_VALUE true
+
+#define WB_MSW_MOTION_TIMOUT_POLLING_SENSOR 350
+#define WB_MSW_INTRUSION_TIMOUT_POLLING_SENSOR 350
+#define WB_MSW_TEMPERATURE_TIMOUT_POLLING_SENSOR 1260
+#define WB_MSW_HUMIDITY_TIMOUT_POLLING_SENSOR 1211
+#define WB_MSW_LUMEN_TIMOUT_POLLING_SENSOR 633
+#define WB_MSW_CO2_TIMOUT_POLLING_SENSOR 665
+#define WB_MSW_VOC_TIMOUT_POLLING_SENSOR 693
+#define WB_MSW_NOISE_LEVEL_TIMOUT_POLLING_SENSOR 350
+
+// IR transceiver state. Setter and parameter handler are called from the Z-Wave stack,
+// so they only set requests here; Modbus exchange is done in ProcessIrChannel()
+static volatile uint8_t IrSwitchValue = 0;
+static uint8_t IrSwitchLastNonZero = 0; // For Set 0xFF (restore last non-zero value)
+static volatile bool IrPlayPending = false;
+static volatile int16_t IrLearnPendingBank = -1;
+static int16_t IrLearnBank = -1;
+static uint32_t IrLearnStartTime;
+
+static uint8_t IrSwitchGetter(void)
+{
+    return IrSwitchValue;
+}
+
+static void IrSwitchSetter(uint8_t value)
+{
+    if (value == 0xFF) {
+        if (IrSwitchLastNonZero == 0) {
+            return; // Nothing to restore
+        }
+        value = IrSwitchLastNonZero;
+    } else if (value != 0) {
+        IrSwitchLastNonZero = value;
+    }
+    IrSwitchValue = value;
+    IrPlayPending = true;
+}
+
+static const zuno_handler_single_gettersetter_t IrSwitchHandler = {(void*)&IrSwitchGetter, (void*)&IrSwitchSetter};
 
 TZWAVESensor::TZWAVESensor(TWBMSWSensor* wbMsw): WbMsw(wbMsw)
 {
@@ -187,9 +224,19 @@ TZWAVESensor::TZWAVESensor(TWBMSWSensor* wbMsw): WbMsw(wbMsw)
                                    38,
                                    105,
                                    80),
-        ZUNO_CONFIG_PARAMETER_INFO("Intrusion delay to send OFF command", "Value in seconds.", 0, 100000, 5)
+        ZUNO_CONFIG_PARAMETER_INFO("Intrusion delay to send OFF command", "Value in seconds.", 0, 100000, 5),
 
-    };
+        ZUNO_CONFIG_PARAMETER_INFO("Motion LED", "The LED flashes red when motion is detected.", 0, 255, 255),
+        ZUNO_CONFIG_PARAMETER_INFO("Operation mode LED", "The LED flashes green in operating mode", 0, 255, 255),
+        ZUNO_CONFIG_PARAMETER_INFO("Motion sensor sensitivity", "Motion sensor sensitivity", 10, 1000, 300),
+
+        // IR transceiver settings
+        ZUNO_CONFIG_PARAMETER_INFO("IR learn to ROM",
+                                   "Setting the value starts learning of an IR command from a remote control into the "
+                                   "ROM bank with this number. Press the remote button within 10 seconds.",
+                                   0,
+                                   WB_MSW_IR_ROM_BANK_MAX,
+                                   0)};
     memcpy(Parameters, parameters, sizeof(parameters));
     MotionLastTimeWaitOff = false;
     IntrusionLastTimeWaitOff = false;
@@ -215,7 +262,8 @@ bool TZWAVESensor::ChannelsInitialize()
                                   WB_MSW_CONFIG_PARAMETER_MOTION_MULTIPLIER,
                                   WbMsw,
                                   &TWBMSWSensor::GetMotion,
-                                  &TWBMSWSensor::GetMotionAvailability);
+                                  &TWBMSWSensor::GetMotionAvailability,
+                                  WB_MSW_MOTION_TIMOUT_POLLING_SENSOR);
 
     Channels[1].ChannelInitialize("Intrusion",
                                   TZWAVEChannel::Type::INTRUSION,
@@ -229,7 +277,8 @@ bool TZWAVESensor::ChannelsInitialize()
                                   WB_MSW_CONFIG_PARAMETER_NOISE_LEVEL_MULTIPLIER,
                                   WbMsw,
                                   &TWBMSWSensor::GetNoiseLevel,
-                                  &TWBMSWSensor::GetNoiseLevelAvailability);
+                                  &TWBMSWSensor::GetNoiseLevelAvailability,
+                                  WB_MSW_INTRUSION_TIMOUT_POLLING_SENSOR);
 
     Channels[2].ChannelInitialize("Temperature",
                                   TZWAVEChannel::Type::TEMPERATURE,
@@ -243,7 +292,8 @@ bool TZWAVESensor::ChannelsInitialize()
                                   WB_MSW_CONFIG_PARAMETER_TEMPERATURE_MULTIPLIER,
                                   WbMsw,
                                   &TWBMSWSensor::GetTemperature,
-                                  &TWBMSWSensor::GetTemperatureAvailability);
+                                  &TWBMSWSensor::GetTemperatureAvailability,
+                                  WB_MSW_TEMPERATURE_TIMOUT_POLLING_SENSOR);
 
     Channels[3].ChannelInitialize("Humidity",
                                   TZWAVEChannel::Type::HUMIDITY,
@@ -257,7 +307,8 @@ bool TZWAVESensor::ChannelsInitialize()
                                   WB_MSW_CONFIG_PARAMETER_HUMIDITY_MULTIPLIER,
                                   WbMsw,
                                   &TWBMSWSensor::GetHumidity,
-                                  &TWBMSWSensor::GetHumidityAvailability);
+                                  &TWBMSWSensor::GetHumidityAvailability,
+                                  WB_MSW_HUMIDITY_TIMOUT_POLLING_SENSOR);
 
     Channels[4].ChannelInitialize("Luminance",
                                   TZWAVEChannel::Type::LUMEN,
@@ -271,7 +322,8 @@ bool TZWAVESensor::ChannelsInitialize()
                                   WB_MSW_CONFIG_PARAMETER_LUMEN_MULTIPLIER,
                                   WbMsw,
                                   &TWBMSWSensor::GetLuminance,
-                                  &TWBMSWSensor::GetLuminanceAvailability);
+                                  &TWBMSWSensor::GetLuminanceAvailability,
+                                  WB_MSW_LUMEN_TIMOUT_POLLING_SENSOR);
 
     Channels[5].ChannelInitialize("CO2",
                                   TZWAVEChannel::Type::CO2,
@@ -285,7 +337,8 @@ bool TZWAVESensor::ChannelsInitialize()
                                   WB_MSW_CONFIG_PARAMETER_CO2_MULTIPLIER,
                                   WbMsw,
                                   &TWBMSWSensor::GetCO2,
-                                  &TWBMSWSensor::GetCO2Availability);
+                                  &TWBMSWSensor::GetCO2Availability,
+                                  WB_MSW_CO2_TIMOUT_POLLING_SENSOR);
 
     Channels[6].ChannelInitialize("VOC",
                                   TZWAVEChannel::Type::VOC,
@@ -299,7 +352,8 @@ bool TZWAVESensor::ChannelsInitialize()
                                   WB_MSW_CONFIG_PARAMETER_VOC_MULTIPLIER,
                                   WbMsw,
                                   &TWBMSWSensor::GetVoc,
-                                  &TWBMSWSensor::GetVocAvailability);
+                                  &TWBMSWSensor::GetVocAvailability,
+                                  WB_MSW_VOC_TIMOUT_POLLING_SENSOR);
 
     Channels[7].ChannelInitialize("NoiseLevel",
                                   TZWAVEChannel::Type::NOISE_LEVEL,
@@ -313,7 +367,8 @@ bool TZWAVESensor::ChannelsInitialize()
                                   WB_MSW_CONFIG_PARAMETER_NOISE_LEVEL_MULTIPLIER,
                                   WbMsw,
                                   &TWBMSWSensor::GetNoiseLevel,
-                                  &TWBMSWSensor::GetNoiseLevelAvailability);
+                                  &TWBMSWSensor::GetNoiseLevelAvailability,
+                                  WB_MSW_NOISE_LEVEL_TIMOUT_POLLING_SENSOR);
 
     Channels[8].ChannelInitialize("Buzzer",
                                   TZWAVEChannel::Type::BUZZER,
@@ -327,7 +382,23 @@ bool TZWAVESensor::ChannelsInitialize()
                                   0,
                                   WbMsw,
                                   NULL,
-                                  &TWBMSWSensor::BuzzerAvailable);
+                                  &TWBMSWSensor::BuzzerAvailable,
+                                  0);
+
+    Channels[9].ChannelInitialize("IR",
+                                  TZWAVEChannel::Type::IR,
+                                  0,
+                                  0,
+                                  0,
+                                  0,
+                                  0,
+                                  0,
+                                  0,
+                                  0,
+                                  WbMsw,
+                                  NULL,
+                                  &TWBMSWSensor::IrAvailable,
+                                  0);
 
     bool unknownSensorsLeft = false;
 
@@ -372,7 +443,8 @@ bool TZWAVESensor::ChannelsInitialize()
     for (int i = 0; i < TZWAVEChannel::CHANNEL_TYPES_COUNT; i++) {
         if (Channels[i].GetEnabled()) {
             if (Channels[i].GetType() == TZWAVEChannel::Type::INTRUSION ||
-                Channels[i].GetType() == TZWAVEChannel::Type::BUZZER)
+                Channels[i].GetType() == TZWAVEChannel::Type::BUZZER ||
+                Channels[i].GetType() == TZWAVEChannel::Type::IR)
             {
                 Channels[i].SetChannelNumbers(channelDeviceNumber, channelDeviceNumber + 1, 0xFF);
             } else {
@@ -402,7 +474,7 @@ void TZWAVESensor::ChannelsSetup()
                                                                WB_MSW_INPUT_REG_TEMPERATURE_VALUE_SIZE,
                                                                WB_MSW_INPUT_REG_TEMPERATURE_VALUE_PRECISION)));
                     zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
-                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, 0);
+                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, Channels[i].GetDeviceChannelNumber() + 1);
                     break;
                 case TZWAVEChannel::Type::HUMIDITY:
                     zunoAddChannel(ZUNO_SENSOR_MULTILEVEL_CHANNEL_NUMBER,
@@ -411,7 +483,7 @@ void TZWAVESensor::ChannelsSetup()
                                                                           WB_MSW_INPUT_REG_HUMIDITY_VALUE_SIZE,
                                                                           WB_MSW_INPUT_REG_HUMIDITY_VALUE_PRECISION)));
                     zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
-                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, 0);
+                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, Channels[i].GetDeviceChannelNumber() + 1);
                     break;
                 case TZWAVEChannel::Type::LUMEN:
                     zunoAddChannel(ZUNO_SENSOR_MULTILEVEL_CHANNEL_NUMBER,
@@ -420,7 +492,7 @@ void TZWAVESensor::ChannelsSetup()
                                                                           WB_MSW_INPUT_REG_LUMEN_VALUE_SIZE,
                                                                           WB_MSW_INPUT_REG_LUMEN_VALUE_PRECISION)));
                     zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
-                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, 0);
+                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, Channels[i].GetDeviceChannelNumber() + 1);
                     break;
                 case TZWAVEChannel::Type::CO2:
                     zunoAddChannel(ZUNO_SENSOR_MULTILEVEL_CHANNEL_NUMBER,
@@ -429,7 +501,7 @@ void TZWAVESensor::ChannelsSetup()
                                                                           WB_MSW_INPUT_REG_CO2_VALUE_SIZE,
                                                                           WB_MSW_INPUT_REG_CO2_VALUE_PRECISION)));
                     zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
-                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, 0);
+                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, Channels[i].GetDeviceChannelNumber() + 1);
                     break;
                 case TZWAVEChannel::Type::VOC:
                     zunoAddChannel(ZUNO_SENSOR_MULTILEVEL_CHANNEL_NUMBER,
@@ -438,7 +510,7 @@ void TZWAVESensor::ChannelsSetup()
                                                                           WB_MSW_INPUT_REG_VOC_VALUE_SIZE,
                                                                           WB_MSW_INPUT_REG_VOC_VALUE_PRECISION)));
                     zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
-                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, 0);
+                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, Channels[i].GetDeviceChannelNumber() + 1);
                     break;
                 case TZWAVEChannel::Type::NOISE_LEVEL:
                     zunoAddChannel(ZUNO_SENSOR_MULTILEVEL_CHANNEL_NUMBER,
@@ -447,12 +519,12 @@ void TZWAVESensor::ChannelsSetup()
                                                                           WB_MSW_INPUT_REG_NOISE_LEVEL_VALUE_SIZE,
                                                                           WB_MSW_INPUT_REG_NOISE_LEVEL_PRECISION)));
                     zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
-                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, 0);
+                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, Channels[i].GetDeviceChannelNumber() + 1);
                     break;
                 case TZWAVEChannel::Type::MOTION:
                     zunoAddChannel(ZUNO_SENSOR_BINARY_CHANNEL_NUMBER, ZUNO_SENSOR_BINARY_TYPE_MOTION, 0);
                     zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
-                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, 0);
+                    zunoAddAssociation(ZUNO_ASSOC_BASIC_SET_NUMBER, Channels[i].GetDeviceChannelNumber() + 1);
                     break;
                 case TZWAVEChannel::Type::INTRUSION:
                     zunoAddChannel(ZUNO_SENSOR_BINARY_CHANNEL_NUMBER, ZUNO_SENSOR_BINARY_TYPE_GENERAL_PURPOSE, 0);
@@ -460,6 +532,10 @@ void TZWAVESensor::ChannelsSetup()
                     break;
                 case TZWAVEChannel::Type::BUZZER:
                     zunoAddChannel(ZUNO_SOUND_SWITCH_CHANNEL_NUMBER, 50, 0);
+                    zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
+                    break;
+                case TZWAVEChannel::Type::IR:
+                    zunoAddChannel(ZUNO_SWITCH_MULTILEVEL_CHANNEL_NUMBER, 0, 0);
                     zunoSetZWChannel(Channels[i].GetDeviceChannelNumber(), Channels[i].GetServerChannelNumber());
                     break;
                 default:
@@ -471,15 +547,27 @@ void TZWAVESensor::ChannelsSetup()
         zunoSetZWChannel(0, 1 | ZWAVE_CHANNEL_MAPPED_BIT);
     }
 }
-
+extern zuno_handler_soundswitch_t __hdata_playMelody1;
 // Setting up handlers for all sensor cannels. Handler is used when requesting channel data from controller
 // Function binds i-channel directly to value
 void TZWAVESensor::SetChannelHandlers()
 {
     for (size_t i = 0; i < TZWAVEChannel::CHANNEL_TYPES_COUNT; i++) {
-        if (Channels[i].GetType() == TZWAVEChannel::Type::BUZZER)
-            continue;
         if (Channels[i].GetEnabled()) {
+            if (Channels[i].GetType() == TZWAVEChannel::Type::BUZZER) {
+                zunoAppendChannelHandler(Channels[i].GetDeviceChannelNumber(),
+                                         0,
+                                         CHANNEL_HANDLER_SOUNDSWITCH,
+                                         (void*)&__hdata_playMelody1);
+                continue;
+            }
+            if (Channels[i].GetType() == TZWAVEChannel::Type::IR) {
+                zunoAppendChannelHandler(Channels[i].GetDeviceChannelNumber(),
+                                         1,
+                                         CHANNEL_HANDLER_SINGLE_GETTERSETTER,
+                                         (void*)&IrSwitchHandler);
+                continue;
+            }
             uint8_t dataSize;
             switch (Channels[i].GetType()) {
                 case TZWAVEChannel::Type::LUMEN:
@@ -559,6 +647,9 @@ void TZWAVESensor::SetParameterValue(size_t paramNumber, int32_t value)
         return;
     }
     ParameterValues[paramNumber - WB_MSW_CONFIG_PARAMETER_FIRST] = value;
+    if (paramNumber == WB_MSW_CONFIG_PARAMETER_IR_LEARN_ROM && value >= 0 && value <= WB_MSW_IR_ROM_BANK_MAX) {
+        IrLearnPendingBank = value;
+    }
 }
 
 int32_t TZWAVESensor::GetParameterValue(size_t paramNumber)
@@ -676,6 +767,15 @@ const ZunoCFGParameter_t* TZWAVESensor::GetParameterIfChannelExists(size_t param
                 return (ZUNO_CFG_PARAMETER_UNKNOWN);
             }
             break;
+        case WB_MSW_CONFIG_PARAMETER_MOTION_LED:
+        case WB_MSW_CONFIG_PARAMETER_OPERATION_LED:
+        case WB_MSW_CONFIG_PARAMETER_MOTION_SENSITIVITY:
+            break;
+        case WB_MSW_CONFIG_PARAMETER_IR_LEARN_ROM:
+            if (!GetChannelByType(TZWAVEChannel::Type::IR)) {
+                return (ZUNO_CFG_PARAMETER_UNKNOWN);
+            }
+            break;
         default:
             return (ZUNO_CFG_PARAMETER_UNKNOWN);
             break;
@@ -773,6 +873,8 @@ void TZWAVESensor::PublishIntrusionValue(TZWAVEChannel* channel, int64_t value)
     }
 }
 
+extern volatile bool gMotionLed;
+
 void TZWAVESensor::PublishMotionValue(TZWAVEChannel* channel, int64_t value)
 {
     int32_t onCommands;
@@ -781,21 +883,33 @@ void TZWAVESensor::PublishMotionValue(TZWAVEChannel* channel, int64_t value)
     uint8_t groupIndex;
     uint32_t motionPeriod;
     uint32_t currentTime;
+    uint32_t MotionSensitivityOn;
+    uint32_t MotionSensitivityOff;
 
+    MotionSensitivityOn = (uint32_t)GetParameterValue(WB_MSW_CONFIG_PARAMETER_MOTION_SENSITIVITY);
+    if (MotionSensitivityOn >= 100)
+        MotionSensitivityOff = MotionSensitivityOn - 50;
+    else if (MotionSensitivityOn >= 50)
+        MotionSensitivityOff = MotionSensitivityOn - 20;
+    else if (MotionSensitivityOn >= 10)
+        MotionSensitivityOff = MotionSensitivityOn - 10;
+    else
+        MotionSensitivityOff = 0;
     onOffCommandsRule = GetParameterValue(channel->GetOnOffCommandsRuleParameterNumber());
     groupIndex = channel->GetGroupIndex();
     currentTime = millis();
     if (channel->GetTriggered()) {
-        if (value <= (WB_MSW_CONFIG_PARAMETER_MOTION_OFF)) {
+        if (value <= (MotionSensitivityOff)) {
             channel->SetTriggered(false);
             MotionLastTime = currentTime;
             MotionLastTimeWaitOff = true;
         }
     } else {
-        if (value >= (WB_MSW_CONFIG_PARAMETER_MOTION_ON)) {
+        if (value >= (MotionSensitivityOn)) {
             channel->SetTriggered(true);
             if (!channel->GetReportedValue()) {
                 channel->SetValue(true);
+                gMotionLed = true;
                 channel->SetReportedValue(true); // Remember last sent value
                 zunoSendReport(channel->GetServerChannelNumber());
                 MotionLastTimeWaitOff = false;
@@ -811,6 +925,7 @@ void TZWAVESensor::PublishMotionValue(TZWAVEChannel* channel, int64_t value)
         if ((MotionLastTime + motionPeriod) <= currentTime) {
             MotionLastTimeWaitOff = false;
             channel->SetValue(false);
+            gMotionLed = false;
             channel->SetReportedValue(false); // Remember last sent value
             zunoSendReport(channel->GetServerChannelNumber());
             if (onOffCommandsRule == 1 || onOffCommandsRule == 3) {
@@ -906,15 +1021,18 @@ void TZWAVESensor::MotionChannelReset(TZWAVEChannel* channel)
 // Device channel management and firmware data transfer
 TZWAVESensor::Result TZWAVESensor::ProcessChannels()
 {
-    DEBUG("--------------------Measurements-----------------------\n");
+    // DEBUG("--------------------Measurements-----------------------\n");
     // Check all channels of available sensors
-    TZWAVESensor::Result result;
+    TZWAVESensor::Result result = TZWAVESensor::Result::ZWAVE_PROCESS_OK;
     for (size_t i = 0; i < TZWAVEChannel::CHANNEL_TYPES_COUNT; i++) {
-        if (Channels[i].GetEnabled()) {
+        if (Channels[i].GetEnabled() && Channels[i].GetPollingSensor()) {
             switch (Channels[i].GetType()) {
                 case TZWAVEChannel::Type::INTRUSION:
                 case TZWAVEChannel::Type::BUZZER:
                     result = TZWAVESensor::Result::ZWAVE_PROCESS_OK;
+                    break;
+                case TZWAVEChannel::Type::IR:
+                    result = ProcessIrChannel();
                     break;
                 case TZWAVEChannel::Type::MOTION:
                     result = ProcessMotionChannel(Channels[i]);
@@ -927,6 +1045,44 @@ TZWAVESensor::Result TZWAVESensor::ProcessChannels()
         if (result == TZWAVESensor::Result::ZWAVE_PROCESS_MODBUS_ERROR) {
             MotionChannelReset(MotionChannelPtr);
             return result;
+        }
+    }
+    return TZWAVESensor::Result::ZWAVE_PROCESS_OK;
+}
+// IR learn/play requests processing. Only one IR operation can be performed at a time
+TZWAVESensor::Result TZWAVESensor::ProcessIrChannel()
+{
+    // Learning in progress: wait for the remote button, then finish recording into ROM
+    if (IrLearnBank >= 0) {
+        if ((uint32_t)(millis() - IrLearnStartTime) < WB_MSW_IR_LEARN_TIMEOUT_MS) {
+            return TZWAVESensor::Result::ZWAVE_PROCESS_OK;
+        }
+        if (WbMsw->IrLearnRom(IrLearnBank, false)) {
+            IrLearnBank = -1;
+        } else {
+            DEBUG("*** ERROR IR learn stop failed, retry\n");
+        }
+        return TZWAVESensor::Result::ZWAVE_PROCESS_OK;
+    }
+    if (IrLearnPendingBank >= 0) {
+        int16_t bank = IrLearnPendingBank;
+        IrLearnPendingBank = -1;
+        if (WbMsw->IrLearnRom(bank, true)) {
+            IrLearnBank = bank;
+            IrLearnStartTime = millis();
+        } else {
+            DEBUG("*** ERROR IR learn start failed\n");
+        }
+        return TZWAVESensor::Result::ZWAVE_PROCESS_OK;
+    }
+    if (IrPlayPending) {
+        IrPlayPending = false;
+        uint8_t bank = IrSwitchValue;
+        if (bank > WB_MSW_IR_ROM_BANK_MAX) {
+            bank = WB_MSW_IR_ROM_BANK_MAX;
+        }
+        if (!WbMsw->IrPlayRom(bank)) {
+            DEBUG("*** ERROR IR play failed\n");
         }
     }
     return TZWAVESensor::Result::ZWAVE_PROCESS_OK;
